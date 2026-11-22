@@ -3311,7 +3311,7 @@
     gongsi:     { name: "Gongsi", color: "var(--fac-gongsi)",
                   blurb: "Corporate security force. The bulk of the campaign's opposition." },
     stormrider: { name: "Stormrider", color: "var(--fac-stormrider)",
-                  blurb: "Pirate outfit. All three contacts run the Pirate template." },
+                  blurb: "Pirate outfit. Every contact runs the Pirate template." },
     wildlife:   { name: "Wildlife", color: "var(--fac-wildlife)",
                   blurb: "Non-mech biologicals. Monstrosity class, no heat track." },
     dachtylo:   { name: "Dachtylo Company", color: "var(--steel)",
@@ -4903,6 +4903,37 @@
       ],
       reactions: [],
       note: "Sighted, not yet engaged. Contact 06 has not moved or acted since it was spotted, so there is no behaviour to record - a hunched frame with a clawed left hand, a heavy gun on the right arm, and a crest of green venting off the back that suggests it runs hot. Size 1 is the one thing the sighting settles. Scan returns nothing."
+    },
+    {
+      slide: 57, name: "Stormrider Scout", faction: "stormrider",
+      cls: "Enemy T1 Scout Pirate Mech",
+      tier: "T1", role: "Recon", size: "1/2", tmpl: ["Pirate"],
+      stats: { hp: 8, heat: 6, speed: 6, act: 1,
+               save: 11, evade: 12, edef: 10, sensor: 20 },
+      skills: { hull: -2, agi: 2, sys: 3, eng: -1 },
+      weapons: [
+        { n: "Marker Rifle", mount: "Main Rifle",
+          line: "Range 15 | +2 attack | +2 accuracy",
+          txt: "On hit: target receives Lock On. For as long as they have Lock On they are also Shredded, and can't Hide or become Invisible.",
+          meta: "Smart" }
+      ],
+      systems: [
+        { n: "Rebound Scan", txt: "All characters of the Scout's choice within range 5 must make a Systems save. On a failure they immediately lose Hidden and Invisible, and can't regain either status or benefit from any cover until the start of the Scout's next turn.",
+          meta: "Full action" },
+        { n: "Cloaking Field", txt: "Generates a Burst 3 cloaking field that lasts until the end of their next turn. The Scout and allied characters within the affected area are Invisible, but the Scout is Immobilized while it is active.",
+          meta: "Quick action / Recharge 6+" },
+        { n: "Slaver Signal", txt: "A piloted mech or vehicle within Range 10 must make a Systems save. On a failure, all pilots and other Biological characters inside the target are overcome by the signal, becoming Stunned. Unless their mech or vehicle has an AI, it also becomes Stunned. If any affected characters (or their mech or vehicle) take damage, they are jolted awake - ending the effect. Characters adjacent to the target can also end the effect by blotting out the signal with a successful Systems check as a full action. Otherwise, the effect lasts until the Pirate is destroyed.",
+          meta: "Full action / Recharge 5+" }
+      ],
+      traits: [
+        { n: "Sight", txt: "The Scout ignores Hidden and Invisible - they know the precise location of all characters within Sensors." },
+        { n: "Expose Weakness", txt: "Characters that are successfully attacked with the Marker Rifle take +4 bonus damage the next time they are successfully hit with a ranged or melee attack. If it isn't triggered, this effect lasts for the rest of the scene." },
+        { n: "Deadly", txt: "The Pirate deals +1d6 bonus damage on critical hits.", meta: "Pirate" },
+        { n: "Pirate Systems and Traits", txt: "When choosing optional systems, the Pirate can also choose from the Pirate Systems and Traits list.",
+          meta: "Pirate" }
+      ],
+      reactions: [],
+      note: "Sensor 20 - tied with the Security Unit 'Scout' for the index high - and Sight means stealth does nothing against it. Like its Gongsi counterpart it deals no direct damage of its own; the Marker Rifle and Rebound Scan strip cover and stealth for everyone else. Slaver Signal is the real threat: a failed Systems save Stuns the pilot, and the mech with them unless it has an AI, until something damages them, an adjacent ally spends a full action on a Systems check, or the Scout dies."
     }
   ];
 
@@ -4977,6 +5008,11 @@
       id: "cataphract", title: "Cataphract", kind: "trait",
       members: ["Stormrider Cataphract", "Gongsi Spacer Cataphract"],
       verdict: "Not one number separates these two - the tightest stat match in the index, closer even than the Witch pair, which at least differ on a system. Everything that distinguishes them is template. The Pirate build keeps Prying Claws, which can force a pilot out of their cockpit outright, and Deadly for bonus damage on crits. The Spacer build gives both up for Charge, closing its whole Speed 8 as a quick action, and free movement in zero-g. So the Pirate one is the one that can end a pilot; the Spacer one is the one that reaches you first. Point-Defense Shield is on both and exploitable on both: it resists the closest hostile character only, and lapses entirely when two of you are equally close."
+    },
+    {
+      id: "scout", title: "Scout", kind: "tier",
+      members: ["Security Unit 'Scout'", "Stormrider Scout"],
+      verdict: "Same chassis a tier and a template apart. Both carry the Marker Rifle, Sight, Rebound Scan and Cloaking Field, and both read Sensor 20, so neither can be hidden from. The Gongsi T2 is a tier up on every defence and skill, and its Expose Weakness hits for +6 against the Pirate's +4. The tell is the template: the Spec Ops build is permanently Invisible and feeds Lock On to its team, while the Pirate build carries Slaver Signal, which can Stun a pilot until the Scout dies."
     },
     {
       id: "monstrosity", title: "Monstrosity", kind: "trait",
@@ -5071,7 +5107,8 @@
         "Gongsi Facility Commander Làngrén", "Gongsi Nosferatu"] },
     { on: "2026-09-27", members: ["Horrors Reanimated Phantasm", "Horrors Reanimated Berserker",
         "Horrors Reanimated Scourer", "Horrors Reanimated Hornet", "Horrors Contact 05",
-        "Horrors Contact 06"] }
+        "Horrors Contact 06"] },
+    { on: "2026-11-22", members: ["Stormrider Scout"] }
   ];
 
   // ---- class briefings --------------------------------------------------
