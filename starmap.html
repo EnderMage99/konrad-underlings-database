@@ -611,7 +611,18 @@
           note: "Holding station at a fixed point beyond the outer worlds. Charted back to the Invideis system.",
           railNote: "stationary, beyond the outer worlds",
           stats: [["Class", "Warp gate"], ["Position", "Fixed"], ["Destinations", "Invideis"], ["Status", "Active"]],
-          lore: ["The far end of the Invideis gate, standing at the edge of the Guerra system. One route is charted: back to Invideis."] }
+          lore: ["The far end of the Invideis gate, standing at the edge of the Guerra system. One route is charted: back to Invideis."] },
+        // Hidden among the rocks of the belt. Its period is the belt's own
+        // Keplerian pace at its radius (as in beltRocks: Guerra-V's year
+        // scaled by (548 / 480)^1.5), so it drifts with the rocks round it
+        // instead of sliding through them. Its own copy of the station hull,
+        // since a mesh keeps the paint of the first style it was drawn with.
+        { id: "stormrider-outpost", name: "Stormrider Outpost", kind: "Pirate outpost", host: "sun", orbit: 548, period: 16.35, incl: 0, size: 6, phase: 2.8,
+          fixed: true, dock: true, mesh: { v: STATION_MESH.v, f: STATION_MESH.f },
+          note: "Hidden in the asteroid belt, drifting with the rocks round it. A Stormrider base.",
+          railNote: "hidden in the asteroid belt",
+          stats: [["Class", "Outpost"], ["Held by", "Stormriders"], ["Position", "Asteroid belt"], ["Status", "Hidden"]],
+          lore: ["A Stormrider outpost tucked away among the rocks of Guerra's asteroid belt, out past Guerra-V and inside the gate. It keeps no beacon and answers no hails; from any distance it is one more rock in the belt."] }
       ],
       planets: [
         // Nearest the suns, a double world: Bene and Cattivo, the capitals of
@@ -1900,7 +1911,14 @@
       recess: [0.09, 0.10, 0.13], accent: [0.62, 0.50, 0.24],
       stripes: [[0.93, 1.0]],
       windows: { p: 0.08, colors: [[0.25, 0.85, 0.94], [1.0, 0.80, 0.45]], anim: 0 }, windowSize: 0.3,
-      core: { from: 0.0, to: 0.24, facing: 0.6, color: [0.16, 0.55, 0.62] } }
+      core: { from: 0.0, to: 0.24, facing: 0.6, color: [0.16, 0.55, 0.62] } },
+    // dark, rock-toned plating so it hides in the belt, with the Stormriders'
+    // blue on its stripes and a few dim lights
+    "stormrider-outpost": { axis: 2, bands: 22, sectors: 10, recessBelow: 0.24,
+      hull: [[0.40, 0.37, 0.34], [0.33, 0.31, 0.29], [0.46, 0.42, 0.38], [0.28, 0.27, 0.26]],
+      recess: [0.13, 0.13, 0.14], accent: [0.36, 0.55, 1.0],
+      stripes: [[0.48, 0.5]],
+      windows: { p: 0.1, colors: [[0.36, 0.55, 1.0], [1.0, 0.78, 0.45]], anim: 0 }, windowSize: 0.35 }
   };
 
   var SHIP_TRIS = [];
