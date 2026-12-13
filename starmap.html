@@ -2416,7 +2416,8 @@
       held = "<span class=\"sub\"><b style=\"color:" + A.color + "\">" + A.name + " " + Math.round(share) + "%</b> · <b style=\"color:"
            + B.color + "\">" + B.name + " " + Math.round(100 - share) + "%</b></span>";
     }
-    tip.innerHTML = p.name + held + "<span class=\"sub\">" + sub + "</span>";
+    var safe = p.name.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    tip.innerHTML = safe + held + "<span class=\"sub\">" + sub + "</span>";
     tip.style.left = x + "px"; tip.style.top = y + "px";
     tip.className = "tip show";
   }
@@ -2851,6 +2852,33 @@
 
   function fileId(p, r) { return system.id + "/" + p.id + (r ? "/" + r.id : ""); }
 
+  // Worlds, sites and regions can be renamed. The name baked into this page is
+  // remembered, so clearing the field puts it back, and a row only carries a
+  // name that differs from it. The mothership keeps its own.
+  function renamable(o) { return o !== ALIAKMON; }
+  function setName(o, name) {
+    if (o.baked === undefined) o.baked = o.name;
+    o.name = String(name || "").trim() || o.baked;
+  }
+  function savedName(name, o) {
+    name = String(name || "").trim();
+    return name && name !== (o.baked === undefined ? o.name : o.baked) ? name : undefined;
+  }
+  // A world or site row is written whole, so every editor sends all of it.
+  function worldDoc(p, changes) {
+    var doc = { name: savedName(p.name, p), stats: p.stats || [], lore: p.lore || [], contacts: p.contacts };
+    Object.keys(changes).forEach(function (k) { doc[k] = changes[k]; });
+    return doc;
+  }
+  // redraw everything that has a name written into it
+  function refreshNames() {
+    renderWar();
+    if (!current) return;
+    document.getElementById("pvname").textContent = current.name;
+    renderRail(); renderMarks(current); renderChips(current); selectRegion(region);
+    if (shipPanelFor) openShipPanel(shipPanelFor);
+  }
+
   function applyOverride(row) {
     var parts = String(row.target_id).split("/");
     if (parts[0] !== system.id) return;
@@ -2859,12 +2887,14 @@
     if (!p) return;
     var body; try { body = JSON.parse(row.body); } catch (e) { return; }
     if (row.target_kind === "world") {
+      if (renamable(p)) setName(p, body.name);
       if (Array.isArray(body.stats)) p.stats = body.stats;
       if (Array.isArray(body.lore)) p.lore = body.lore;
       if (Array.isArray(body.contacts)) p.contacts = body.contacts;
     } else if (row.target_kind === "region") {
       var r = (p.regions || []).filter(function (q) { return q.id === parts[2]; })[0];
       if (!r) return;
+      setName(r, body.name);
       if (Array.isArray(body.lore)) r.lore = body.lore;
       if (Array.isArray(body.contacts)) r.contacts = body.contacts;
       r.conditions = Array.isArray(body.conditions) && body.conditions.length ? body.conditions : undefined;
@@ -3145,6 +3175,7 @@
   function openRegionEditor(p, r) {
     var lore = document.getElementById("pvlore"); lore.textContent = "";
     var k = document.createElement("span"); k.className = "k"; k.textContent = "Editing " + r.name; lore.appendChild(k);
+    var fName = edField("Name", r.name); lore.appendChild(fName);
     var fLore = edField("Lore - blank lines separate paragraphs", (r.lore || []).filter(function (x) { return x !== PH; }).join("\n\n"), true, 7);
     lore.appendChild(fLore);
     var h = document.createElement("h4"); h.className = "ed-h"; h.textContent = "Mission conditions"; lore.appendChild(h);
@@ -3178,9 +3209,11 @@
       });
       var names = readNames(fCon._input.value);
       try {
-        await saveOverride("region", fileId(p, r), { lore: paras, conditions: conds, contacts: names });
+        var name = fName._input.value;
+        await saveOverride("region", fileId(p, r), { name: savedName(name, r), lore: paras, conditions: conds, contacts: names });
+        setName(r, name);
         r.lore = paras; r.conditions = conds.length ? conds : undefined; r.contacts = names;
-        selectRegion(r);
+        region = r; refreshNames();
       } catch (e) { err.textContent = e.message; save.disabled = false; }
     });
     cancel.addEventListener("click", function () { selectRegion(r); });
@@ -3196,6 +3229,8 @@
   function openWorldLoreEditor(p) {
     var lore = document.getElementById("pvlore"); lore.textContent = "";
     var k = document.createElement("span"); k.className = "k"; k.textContent = "Editing " + p.name; lore.appendChild(k);
+    var fName = renamable(p) ? edField("Name", p.name) : null;
+    if (fName) lore.appendChild(fName);
     var fLore = edField("Lore - blank lines separate paragraphs", (p.lore || []).filter(function (x) { return x !== PH; }).join("\n\n"), true, 9);
     lore.appendChild(fLore);
     var fCon = edField("Contacts encountered - one name per line, as the archive lists them", (p.contacts || []).join("\n"), true, 3);
@@ -3208,9 +3243,11 @@
       var paras = fLore._input.value.split(/\n\s*\n/).map(function (s) { return s.trim(); }).filter(Boolean);
       var names = readNames(fCon._input.value);
       try {
-        await saveOverride("world", fileId(p), { stats: p.stats || [], lore: paras, contacts: names });
+        var name = fName ? fName._input.value : p.name;
+        await saveOverride("world", fileId(p), worldDoc(p, { name: savedName(name, p), lore: paras, contacts: names }));
+        if (fName) setName(p, name);
         p.lore = paras; p.contacts = names;
-        selectRegion(null);
+        region = null; refreshNames();
       } catch (e) { err.textContent = e.message; save.disabled = false; }
     });
     cancel.addEventListener("click", function () { selectRegion(null); });
@@ -3236,7 +3273,7 @@
       err.textContent = ""; save.disabled = true;
       var stats = rows.map(function (r) { return [r.k.value.trim(), r.v.value.trim()]; }).filter(function (s) { return s[0] || s[1]; });
       try {
-        await saveOverride("world", fileId(p), { stats: stats, lore: p.lore || [] });
+        await saveOverride("world", fileId(p), worldDoc(p, { stats: stats }));
         p.stats = stats; renderStats(p);
       } catch (e) { err.textContent = e.message; save.disabled = false; }
     });
@@ -3260,7 +3297,8 @@
   // pick up the archive's session, merge the saved text, then decide who is editing
   loadSession();
   loadOverrides().then(loadContactRows).then(checkArchivist).then(function () {
-    if (current) { renderStats(current); renderChips(current); selectRegion(region); }
+    if (current) renderStats(current);
+    refreshNames();
   });
   resize();
   requestAnimationFrame(frame);
