@@ -21,6 +21,11 @@
   #bar i { display: block; height: 100%; width: 0; background: var(--accent); }
   #map { position: fixed; inset: 0; width: 100vw; height: 100vh; background: rgba(5,12,19,.93); }
   #map[hidden] { display: none; }
+  #names { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  #names span { position: absolute; transform: translate(-50%, -100%); padding: 0 .4rem; background: var(--panel); border-bottom: 2px solid; font: 12px var(--mono); white-space: nowrap; }
+  #crew { font: 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); }
+  #start label { display: block; margin-top: .7rem; font: 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  #start input { display: block; width: 100%; margin-top: .25rem; padding: .35rem .5rem; background: #07121a; border: 1px solid #2a5566; color: var(--ink); font: 15px var(--mono); }
   #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(3,7,11,.72); cursor: pointer; }
   #start[hidden] { display: none; }
   #start div { padding: 1.4rem 2rem; background: var(--panel); border-left: 3px solid var(--accent); max-width: 26rem; }
@@ -32,8 +37,9 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="names"></div>
 <div class="hud" id="dot"></div>
-<div class="hud" id="where"><div id="room"></div><div id="deck"></div></div>
+<div class="hud" id="where"><div id="room"></div><div id="deck"></div><div id="crew"></div></div>
 <div class="hud" id="keys">WASD walk · Shift run · Mouse or arrows look · E use · M map · R back to hangar · Esc release</div>
 <div class="hud" id="prompt" hidden><span id="ptext"></span><div id="bar" hidden><i></i></div></div>
 <canvas id="map" hidden></canvas>
@@ -43,6 +49,7 @@
   <p><b>WASD</b> walk, <b>Shift</b> run, <b>mouse</b> look. Doors open as you come up to them.</p>
   <p>In the elevator, press <b>E</b> to change decks. <b>M</b> opens the map.</p>
   <p>Needs a keyboard and mouse.</p>
+  <label>Your name, as others see it<input id="name" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Visitor"></label>
   <a href="../index.html" id="home">&larr; Back to the archive</a>
 </div></div>
 <script>
@@ -59,8 +66,10 @@ var keys = {}, ride = null, spawn;
 
 // ---- shaders: flat colour, a light per face taken from the screen derivatives, pixel grain, distance haze
 var VS = "#version 300 es\n" +
-  "layout(location=0) in vec3 p; layout(location=1) in vec2 t; uniform mat4 vp; uniform vec3 off; out vec3 w; out vec2 uv;" +
-  "void main(){ w = p + off; uv = t; gl_Position = vp * vec4(w, 1.0); }";
+  "layout(location=0) in vec3 p; layout(location=1) in vec2 t; layout(location=2) in vec4 bi; layout(location=3) in vec4 bw;" +
+  "uniform mat4 bone[20]; uniform int skin; uniform mat4 vp; uniform vec3 off; uniform vec2 rot; out vec3 w; out vec2 uv;" +
+  "void main(){ vec3 q = p; if (skin == 1) q = ((bone[int(bi.x)] * bw.x + bone[int(bi.y)] * bw.y + bone[int(bi.z)] * bw.z + bone[int(bi.w)] * bw.w) * vec4(p, 1.0)).xyz;" +
+  "  w = vec3(q.x * rot.x + q.z * rot.y, q.y, q.z * rot.x - q.x * rot.y) + off; uv = t; gl_Position = vp * vec4(w, 1.0); }";
 var FS = "#version 300 es\n" +
   "precision highp float; in vec3 w; in vec2 uv; uniform vec3 col, eye; uniform int mode; uniform sampler2D tx; out vec4 o;" +
   "float hash(vec3 q){ return fract(sin(dot(q, vec3(12.99, 78.23, 37.71))) * 43758.55); }" +
@@ -82,7 +91,7 @@ function shader(type, src) {
 var prog = gl.createProgram();
 gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
 gl.useProgram(prog);
-var U = {}; ["vp", "off", "col", "eye", "mode", "tx"].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
+var U = {}; ["vp", "off", "rot", "skin", "bone", "col", "eye", "mode", "tx"].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
 
 function mesh(verts, index, uvs, matName) {
   var m = ship.materials[matName], vao = gl.createVertexArray();
@@ -110,7 +119,7 @@ function texture(file) {
   img.onload = function () {
     gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    var pixel = file === "logo.png";
+    var pixel = file === "logo.png" || file === "goon_face.png";
     if (!pixel) gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, pixel ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, pixel ? gl.NEAREST : gl.LINEAR);
@@ -224,11 +233,12 @@ function carUnderfoot() {
 }
 function moveDoors(dt) {
   doors.forEach(function (d) {
-    var along = d.alongX ? Math.abs(player.x - d.centre[0]) : Math.abs(player.z - d.centre[2]);
-    var across = d.alongX ? Math.abs(player.z - d.centre[2]) : Math.abs(player.x - d.centre[0]);
-    var open = along < d.width / 2 + 0.5 && across < (d.width > 10 ? 6 : 2)
-             && player.y > d.centre[1] - 1 && player.y < d.centre[1] + 3
-             && !(ride && (d.a === "elevator" || d.b === "elevator"));
+    function at(q) {
+      var along = d.alongX ? Math.abs(q.x - d.centre[0]) : Math.abs(q.z - d.centre[2]);
+      var across = d.alongX ? Math.abs(q.z - d.centre[2]) : Math.abs(q.x - d.centre[0]);
+      return along < d.width / 2 + 0.5 && across < (d.width > 10 ? 6 : 2) && q.y > d.centre[1] - 1 && q.y < d.centre[1] + 3;
+    }
+    var open = (at(player) || Array.from(peers.values()).some(at)) && !(ride && (d.a === "elevator" || d.b === "elevator"));
     var step = dt / (d.width > 10 ? 2 : 0.45);
     d.t = Math.max(0, Math.min(1, d.t + (open ? step : -step)));
   });
@@ -239,6 +249,131 @@ function startRide() {
   var to = ship.spaces.filter(function (s) { return s.id === "elevator" && s.deck !== car.deck; })[0];
   if (to) ride = { from: car, to: to, t: 0 };
 }
+
+// ---- other people in the ship
+// Positions pass through a Supabase Realtime broadcast channel: relayed to whoever is on the page, never stored.
+// A copy run from this computer uses its own channel, so testing does not put figures into the live ship.
+var NET_URL = "wss://pbvfrdmpieniedgxpogb.supabase.co/realtime/v1/websocket?vsn=1.0.0&apikey=sb_publishable_dfQX7xZJSfR5xLPUWda2Cg_tzwXfxuC";
+var TOPIC = "realtime:aliakmon-walk" + (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? "-test" : "");
+var peers = new Map(), me = Math.random().toString(36).slice(2, 10), sock = null, joined = false, ref = 0, sent = "", sentAt = 0, beat = 0;
+var nameEl = document.getElementById("name"), namesEl = document.getElementById("names"), crewEl = document.getElementById("crew");
+try { nameEl.value = localStorage.getItem("walk.name") || ""; } catch (e) {}
+nameEl.addEventListener("click", function (e) { e.stopPropagation(); });
+nameEl.addEventListener("input", function () { try { localStorage.setItem("walk.name", nameEl.value); } catch (e) {} });
+nameEl.addEventListener("keydown", function (e) { if (e.key === "Enter") startBox.click(); });
+function myName() { return nameEl.value.trim() || "Visitor"; }
+
+function push(topic, event, payload) {
+  if (sock && sock.readyState === 1) sock.send(JSON.stringify({ topic: topic, event: event, payload: payload, ref: String(++ref) }));
+}
+function shout(event, data) { if (joined) push(TOPIC, "broadcast", { type: "broadcast", event: event, payload: data }); }
+function connect() {
+  sock = new WebSocket(NET_URL);
+  sock.onopen = function () { push(TOPIC, "phx_join", { config: { broadcast: { self: false, ack: false }, presence: { key: "" } } }); };
+  sock.onmessage = function (e) {
+    var m; try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (m.topic !== TOPIC) return;
+    if (m.event === "phx_reply" && m.payload.status === "ok") { joined = true; sent = ""; }
+    else if (m.event === "broadcast") hear(m.payload.event, m.payload.payload);
+  };
+  sock.onclose = function () { joined = false; setTimeout(connect, 4000); };
+}
+// anything can arrive on an open channel, so take only what has the right shape
+function hear(event, d) {
+  if (!d || typeof d.id !== "string" || d.id === me) return;
+  var q = peers.get(d.id);
+  if (event === "bye") { if (q) drop(d.id); return; }
+  if (event !== "pos" || ![d.x, d.y, d.z, d.yaw].every(Number.isFinite)) return;
+  if (!q) {
+    if (peers.size >= 30) return;
+    var hue = 0; for (var i = 0; i < d.id.length; i++) hue = (hue * 31 + d.id.charCodeAt(i)) % 360;
+    q = { x: d.x, y: d.y, z: d.z, yaw: d.yaw, rgb: hsl(hue), speed: 0, walk: 0, phase: 0, tag: document.createElement("span") };
+    q.tag.style.borderColor = "hsl(" + hue + ",70%,60%)"; namesEl.appendChild(q.tag);
+    peers.set(d.id, q); sent = "";                          // tell the newcomer where we are
+  }
+  q.to = d; q.heard = performance.now(); q.name = String(d.name || "Visitor").slice(0, 24); q.tag.textContent = q.name;
+}
+function drop(id) { var q = peers.get(id); if (q) { q.tag.remove(); peers.delete(id); } }
+// 4 times a second while moving with company; otherwise a slow "still here"
+function netTick() {
+  var now = performance.now();
+  peers.forEach(function (q, id) { if (now - q.heard > 12000) drop(id); });
+  crewEl.textContent = !joined ? "offline" : peers.size ? (peers.size + 1) + " aboard" : "only you aboard";
+  if (!joined || !spawn) return;
+  if (now - beat > 25000) { beat = now; push("phoenix", "heartbeat", {}); }
+  var at = { x: +player.x.toFixed(2), y: +player.y.toFixed(2), z: +player.z.toFixed(2), yaw: +player.yaw.toFixed(2), name: myName() };
+  var key = JSON.stringify(at);
+  if (now - sentAt > 3000 || (peers.size && key !== sent)) { sent = key; sentAt = now; at.id = me; shout("pos", at); }
+}
+function movePeers(dt) {
+  var k = Math.min(1, dt * 10);
+  peers.forEach(function (q) {
+    var t = q.to, far = Math.hypot(t.x - q.x, t.y - q.y, t.z - q.z) > 4;        // an elevator ride or a respawn: jump
+    var step = far ? 0 : Math.hypot(t.x - q.x, t.z - q.z) * k;
+    if (dt > 0) q.speed += (step / dt - q.speed) * Math.min(1, dt * 5);
+    var moving = q.speed > 0.3;
+    q.walk += ((moving ? 1 : 0) - q.walk) * Math.min(1, dt * 7);
+    if (moving) q.phase = (q.phase + dt * Math.max(0.8, Math.min(2.2, q.speed / 1.8))) % 1;
+    q.x += (t.x - q.x) * (far ? 1 : k); q.y += (t.y - q.y) * (far ? 1 : k); q.z += (t.z - q.z) * (far ? 1 : k);
+    q.yaw += Math.atan2(Math.sin(t.yaw - q.yaw), Math.cos(t.yaw - q.yaw)) * k;
+  });
+}
+
+// each person's own colour, for their name tag and map dot
+function hsl(h) {
+  return [0, 8, 4].map(function (n) { var k = (n + h / 30) % 12; return 0.55 - 0.28 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); });
+}
+// The Dachtylo goon (goon.bin, from aliakmon_web_goon.py). Pose 0 stands; poses 1 to 24 are one walk cycle.
+var goon = null, palette = new Float32Array(320);
+function loadGoon() {
+  Promise.all([
+    fetch("goon.json").then(need).then(function (r) { return r.json(); }),
+    fetch("goon.bin").then(need).then(function (r) { return r.arrayBuffer(); })
+  ]).then(function (got) {
+    var info = got[0];
+    var parts = info.parts.map(function (part) {
+      var vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(got[1], part.v, part.nv * 13), gl.STATIC_DRAW);
+      // position, four bones, four weights, uv: 13 floats a corner
+      [[0, 3, 0], [2, 4, 3], [3, 4, 7], [1, 2, 11]].forEach(function (a) {
+        gl.enableVertexAttribArray(a[0]); gl.vertexAttribPointer(a[0], a[1], gl.FLOAT, false, 52, a[2] * 4);
+      });
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(got[1], part.i, part.ni), gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      if (part.tex) texture(part.tex);
+      return { vao: vao, n: part.ni, tex: part.tex, col: part.rgb.map(function (c) { return c / 255; }) };
+    });
+    goon = { parts: parts, frames: info.frames.map(function (f) { return new Float32Array(f); }) };
+  }).catch(function (e) { console.error("The crew figure did not load: " + e.message); });
+}
+// blend the standing pose with the two walk poses either side of this person's stride
+function setPose(q) {
+  var f = q.phase * 24, i = Math.floor(f), t = f - i;
+  var stand = goon.frames[0], a = goon.frames[1 + i % 24], b = goon.frames[1 + (i + 1) % 24], n = stand.length;
+  for (var k = 0; k < n; k++) palette[k] = stand[k] + (a[k] + (b[k] - a[k]) * t - stand[k]) * q.walk;
+  gl.uniformMatrix4fv(U.bone, false, palette.subarray(0, n));
+}
+function drawPeers(vp) {
+  if (!goon) return;
+  var W = canvas.clientWidth, H = canvas.clientHeight;
+  peers.forEach(function (q) {
+    gl.uniform3f(U.off, q.x, q.y, q.z); gl.uniform2f(U.rot, Math.cos(q.yaw), Math.sin(q.yaw));
+    gl.uniform1i(U.skin, 1); setPose(q);
+    goon.parts.forEach(draw);
+    gl.uniform1i(U.skin, 0);
+    // the name over their head, for people reasonably near on the same deck
+    var y = q.y + 2.0, cw = vp[3] * q.x + vp[7] * y + vp[11] * q.z + vp[15];
+    var sx = (vp[0] * q.x + vp[4] * y + vp[8] * q.z + vp[12]) / cw, sy = (vp[1] * q.x + vp[5] * y + vp[9] * q.z + vp[13]) / cw;
+    var show = cw > 0.3 && Math.abs(sx) < 1 && Math.abs(sy) < 1 && Math.hypot(q.x - player.x, q.z - player.z) < 30 && Math.abs(q.y - player.y) < 3;
+    q.tag.style.display = show ? "" : "none";
+    if (show) { q.tag.style.left = (sx + 1) / 2 * W + "px"; q.tag.style.top = (1 - sy) / 2 * H + "px"; }
+  });
+  gl.uniform2f(U.rot, 1, 0); gl.uniform3f(U.off, 0, 0, 0);
+}
+window.addEventListener("pagehide", function () { shout("bye", { id: me }); });
 
 // ---- movement
 function respawn() { player.x = spawn[0]; player.y = spawn[1]; player.z = spawn[2]; player.yaw = Math.PI; player.pitch = 0; player.vy = 0; ride = null; }
@@ -291,7 +426,7 @@ function viewProj() {
     f / a * tr, f * tu, A * tb + B, -tb]);
 }
 function draw(m) {
-  gl.uniform1i(U.mode, m.mode); gl.uniform3fv(U.col, m.col);
+  gl.uniform1i(U.mode, m.mode === undefined ? (m.tex ? 2 : 0) : m.mode); gl.uniform3fv(U.col, m.col);
   if (m.tex) gl.bindTexture(gl.TEXTURE_2D, texture(m.tex));
   gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);
 }
@@ -300,7 +435,7 @@ function render() {
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0.02, 0.035, 0.05, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
   gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3f(U.eye, player.x, player.y + EYE, player.z); gl.uniform1i(U.tx, 0);
-  gl.uniform3f(U.off, 0, 0, 0);
+  gl.uniform3f(U.off, 0, 0, 0); gl.uniform2f(U.rot, 1, 0);
   draws.forEach(draw);
   doors.forEach(function (d) {
     if (d.t >= 1) return;                                      // a fully open leaf is hidden in its wall pocket
@@ -309,6 +444,7 @@ function render() {
       l.meshes.forEach(draw);
     });
   });
+  drawPeers(vp);
 }
 
 var roomEl = document.getElementById("room"), deckEl = document.getElementById("deck"), promptEl = document.getElementById("prompt"),
@@ -371,6 +507,12 @@ function drawMap() {
     g.strokeStyle = s === here ? "#3fd8f0" : "#4d7f93"; g.strokeRect(x + .5, y + .5, w - 1, h - 1);
     if (!hall || s.id === "mainhall") { g.fillStyle = "#cfe9f2"; label(g, s.name, x, y, w, h); }
   });
+  peers.forEach(function (q) {
+    if ((q.y > ship.floors.res - 1.5 ? "res" : "work") !== mapDeck) return;
+    g.fillStyle = "rgb(" + q.rgb.map(function (c) { return Math.round(c * 255); }).join(",") + ")"; g.strokeStyle = "#fff";
+    g.beginPath(); g.arc(sx(q.z), sy(q.x), 6, 0, 7); g.fill(); g.stroke();
+    g.font = "12px Consolas, monospace"; g.fillStyle = "#fff"; g.fillText(q.name, sx(q.z), sy(q.x) - 13);
+  });
   if (mapDeck === myDeck()) {
     g.save(); g.translate(sx(player.z), sy(player.x));
     // heading: yaw 0 faces the bow, which is to the right here
@@ -388,7 +530,7 @@ function drawMap() {
 var last = 0;
 function frame(now) {
   var dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
-  update(dt); render(); hud();
+  update(dt); movePeers(dt); render(); hud();
   if (!mapEl.hidden) drawMap();
   requestAnimationFrame(frame);
 }
@@ -413,6 +555,7 @@ document.addEventListener("mousemove", function (e) {
   player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch - e.movementY * 0.0022));
 });
 document.addEventListener("keydown", function (e) {
+  if (e.target === nameEl) return;
   if (/^Arrow|^Key[WASD]$|^Shift/.test(e.code)) { keys[e.code] = true; e.preventDefault(); }
   if (e.code === "KeyE") startRide();
   if (ship && spawn && startBox.hidden && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -462,8 +605,9 @@ Promise.all([
   spawn = [0, ship.floors.work + 0.05, hangar.min[2] + 10];
   respawn();
   loadLine.textContent = "Click to walk.";
+  loadGoon(); connect(); setInterval(netTick, 250);
   // for testing: the player, and a way to step the world without the screen
-  window.walk = { map: openMap, mapDeck: function (d) { mapDeck = d; drawMap(); }, player: player, keys: keys, doors: doors, ship: ship, update: update, render: render, hud: hud, ride: startRide,
+  window.walk = { peers: peers, movePeers: movePeers, map: openMap, mapDeck: function (d) { mapDeck = d; drawMap(); }, player: player, keys: keys, doors: doors, ship: ship, update: update, render: render, hud: hud, ride: startRide,
                   key: function (k, on) { keys[k] = on; }, riding: function () { return ride; } };
   requestAnimationFrame(frame);
 }).catch(function (e) { loadLine.textContent = "The ship did not load: " + e.message; });
