@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Walk the Aliakmon</title>
+<style>
+  :root { --ink: #cfe9f2; --dim: #7fa3b2; --accent: #3fd8f0; --panel: rgba(9,19,28,.88); --mono: ui-monospace, Consolas, monospace; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05080c; color: var(--ink); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .hud { position: fixed; pointer-events: none; }
+  #where { top: 1.2rem; right: 1.4rem; text-align: right; text-shadow: 0 1px 3px #000; }
+  #room { font-size: 1.6rem; font-weight: 600; }
+  #deck, #keys { font: 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  #keys { left: 1.4rem; bottom: 1.2rem; text-shadow: 0 1px 3px #000; }
+  #dot { left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 2px; background: rgba(207,233,242,.6); }
+  #prompt { left: 50%; bottom: 14%; transform: translateX(-50%); padding: .6rem 1.1rem; background: var(--panel); border: 1px solid var(--accent); text-align: center; min-width: 18rem; }
+  #prompt[hidden] { display: none; }
+  #bar { height: 5px; margin-top: .5rem; background: #12303c; }
+  #bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  #map { position: fixed; inset: 0; width: 100vw; height: 100vh; background: rgba(5,12,19,.93); }
+  #map[hidden] { display: none; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(3,7,11,.72); cursor: pointer; }
+  #start[hidden] { display: none; }
+  #start div { padding: 1.4rem 2rem; background: var(--panel); border-left: 3px solid var(--accent); max-width: 26rem; }
+  #start h1 { margin: 0 0 .5rem; font-size: 1.7rem; font-weight: 500; }
+  #start p { margin: .3rem 0; color: var(--dim); }
+  #start b { color: var(--ink); font-weight: 600; }
+  #start a { display: inline-block; margin-top: .6rem; color: var(--accent); font: 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; text-decoration: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud" id="dot"></div>
+<div class="hud" id="where"><div id="room"></div><div id="deck"></div></div>
+<div class="hud" id="keys">WASD walk · Shift run · Mouse or arrows look · E use · M map · R back to hangar · Esc release</div>
+<div class="hud" id="prompt" hidden><span id="ptext"></span><div id="bar" hidden><i></i></div></div>
+<canvas id="map" hidden></canvas>
+<div id="start"><div>
+  <h1>The Aliakmon</h1>
+  <p id="load">Loading the ship...</p>
+  <p><b>WASD</b> walk, <b>Shift</b> run, <b>mouse</b> look. Doors open as you come up to them.</p>
+  <p>In the elevator, press <b>E</b> to change decks. <b>M</b> opens the map.</p>
+  <p>Needs a keyboard and mouse.</p>
+  <a href="../index.html" id="home">&larr; Back to the archive</a>
+</div></div>
+<script>
+(function () {
+"use strict";
+var canvas = document.getElementById("c"), startBox = document.getElementById("start"), loadLine = document.getElementById("load");
+var gl = canvas.getContext("webgl2", { antialias: true });
+if (!gl) { loadLine.textContent = "This browser has no WebGL 2, so the ship cannot be drawn."; return; }
+
+var EYE = 1.65, RADIUS = 0.3, WALK = 3.6, RUN = 9, RIDE_SECONDS = 60, CELL = 2;
+var ship, blob, draws = [], doors = [], grid = new Map(), tex = {};
+var player = { x: 0, y: 0, z: 0, yaw: Math.PI, pitch: 0, vy: 0 };
+var keys = {}, ride = null, spawn;
+
+// ---- shaders: flat colour, a light per face taken from the screen derivatives, pixel grain, distance haze
+var VS = "#version 300 es\n" +
+  "layout(location=0) in vec3 p; layout(location=1) in vec2 t; uniform mat4 vp; uniform vec3 off; out vec3 w; out vec2 uv;" +
+  "void main(){ w = p + off; uv = t; gl_Position = vp * vec4(w, 1.0); }";
+var FS = "#version 300 es\n" +
+  "precision highp float; in vec3 w; in vec2 uv; uniform vec3 col, eye; uniform int mode; uniform sampler2D tx; out vec4 o;" +
+  "float hash(vec3 q){ return fract(sin(dot(q, vec3(12.99, 78.23, 37.71))) * 43758.55); }" +
+  "void main(){" +
+  "  vec3 n = normalize(cross(dFdx(w), dFdy(w))), v = eye - w; float d = length(v); v /= d; if (dot(n, v) < 0.0) n = -n;" +
+  "  vec3 c = col;" +
+  "  if (mode >= 2) { vec4 s = texture(tx, uv); if (s.a < 0.5) discard; c = s.rgb; }" +
+  "  if (mode == 0) {" +
+  "    float l = 0.50 + 0.17 * n.y + 0.13 * abs(n.x) + 0.07 * abs(n.z) + 0.26 * max(dot(n, v), 0.0) * exp(-d * 0.11);" +
+  "    float g = hash(floor(w * 8.0 + n * 0.5));" +
+  "    c *= l * (0.95 + 0.10 * g * exp(-d * 0.08)); }" +
+  "  o = vec4(mix(vec3(0.02, 0.035, 0.05), c, exp(-d * (mode == 1 ? 0.002 : 0.006))), 1.0); }";
+
+function shader(type, src) {
+  var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+var prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+gl.useProgram(prog);
+var U = {}; ["vp", "off", "col", "eye", "mode", "tx"].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
+
+function mesh(verts, index, uvs, matName) {
+  var m = ship.materials[matName], vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  function attr(loc, data, size) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  attr(0, verts, 3);
+  if (uvs) attr(1, uvs, 2);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao: vao, n: index.length, mat: matName, col: m.rgb.map(function (c) { return c / 255; }),
+           mode: m.tex ? (matName === "logo" ? 3 : 2) : (m.glow ? 1 : 0), tex: m.tex || null };
+}
+function fromBatch(b) {
+  return { verts: new Float32Array(blob, b.v, b.nv * 3), index: new Uint32Array(blob, b.i, b.ni),
+           uvs: b.t === undefined ? null : new Float32Array(blob, b.t, b.nv * 2), mat: b.m };
+}
+function texture(file) {
+  if (tex[file]) return tex[file];
+  var t = tex[file] = gl.createTexture(), img = new Image();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([20, 30, 50, 255]));
+  img.onload = function () {
+    gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    var pixel = file === "logo.png";
+    if (!pixel) gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, pixel ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, pixel ? gl.NEAREST : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  };
+  img.src = file;
+  return t;
+}
+
+// ---- collision: every static triangle, filed by the 2 m floor cells it covers
+function addSolid(verts, index) {
+  for (var i = 0; i < index.length; i += 3) {
+    var t = new Float32Array(15), k;
+    for (k = 0; k < 3; k++) { var a = index[i + k] * 3; t[k * 3] = verts[a]; t[k * 3 + 1] = verts[a + 1]; t[k * 3 + 2] = verts[a + 2]; }
+    var x0 = Math.min(t[0], t[3], t[6]), x1 = Math.max(t[0], t[3], t[6]);
+    var z0 = Math.min(t[2], t[5], t[8]), z1 = Math.max(t[2], t[5], t[8]);
+    var y0 = Math.min(t[1], t[4], t[7]), y1 = Math.max(t[1], t[4], t[7]);
+    t[9] = x0; t[10] = x1; t[11] = y0; t[12] = y1; t[13] = z0; t[14] = z1;
+    for (var cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++)
+      for (var cz = Math.floor(z0 / CELL); cz <= Math.floor(z1 / CELL); cz++) {
+        var key = cx * 4096 + cz, list = grid.get(key);
+        if (!list) grid.set(key, list = []);
+        list.push(t);
+      }
+  }
+}
+function near(x, z, fn) {
+  var cx0 = Math.floor((x - RADIUS) / CELL), cx1 = Math.floor((x + RADIUS) / CELL);
+  var cz0 = Math.floor((z - RADIUS) / CELL), cz1 = Math.floor((z + RADIUS) / CELL);
+  for (var cx = cx0; cx <= cx1; cx++) for (var cz = cz0; cz <= cz1; cz++) {
+    var list = grid.get(cx * 4096 + cz);
+    if (list) for (var i = 0; i < list.length; i++) fn(list[i]);
+  }
+}
+// closest point on triangle t to (px,py,pz), after Ericson, Real-Time Collision Detection
+function closest(t, px, py, pz) {
+  var ax = t[0], ay = t[1], az = t[2], abx = t[3] - ax, aby = t[4] - ay, abz = t[5] - az, acx = t[6] - ax, acy = t[7] - ay, acz = t[8] - az;
+  var apx = px - ax, apy = py - ay, apz = pz - az, d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return [ax, ay, az];
+  var bpx = px - t[3], bpy = py - t[4], bpz = pz - t[5], d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return [t[3], t[4], t[5]];
+  var vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { var v = d1 / (d1 - d3); return [ax + abx * v, ay + aby * v, az + abz * v]; }
+  var cpx = px - t[6], cpy = py - t[7], cpz = pz - t[8], d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return [t[6], t[7], t[8]];
+  var vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { var w = d2 / (d2 - d6); return [ax + acx * w, ay + acy * w, az + acz * w]; }
+  var va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { var u = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return [t[3] + (t[6] - t[3]) * u, t[4] + (t[7] - t[4]) * u, t[5] + (t[8] - t[5]) * u]; }
+  var den = 1 / (va + vb + vc), s = vb * den, r = vc * den;
+  return [ax + abx * s + acx * r, ay + aby * s + acy * r, az + abz * s + acz * r];
+}
+var HEIGHTS = [0.65, 1.1, 1.5];        // spheres up the body; anything lower is stepped onto
+function pushOut() {
+  for (var pass = 0; pass < 2; pass++) {
+    HEIGHTS.forEach(function (h) {
+      var cy = player.y + h;
+      near(player.x, player.z, function (t) {
+        if (t[9] > player.x + RADIUS || t[10] < player.x - RADIUS || t[13] > player.z + RADIUS || t[14] < player.z - RADIUS
+            || t[11] > cy + RADIUS || t[12] < cy - RADIUS) return;
+        var q = closest(t, player.x, cy, player.z), dx = player.x - q[0], dy = cy - q[1], dz = player.z - q[2];
+        var d = Math.sqrt(dx * dx + dy * dy + dz * dz), flat = Math.sqrt(dx * dx + dz * dz);
+        if (d >= RADIUS || flat < 1e-5 || Math.abs(dy) > 0.7 * d) return;
+        var push = (Math.sqrt(RADIUS * RADIUS - dy * dy) - flat) / flat;
+        player.x += dx * push; player.z += dz * push;
+      });
+    });
+    doors.forEach(function (door) {
+      door.leaves.forEach(function (l) {
+        var ox = l.slide[0] * door.t, oy = l.slide[1] * door.t, oz = l.slide[2] * door.t;
+        if (l.max[1] + oy < player.y + 0.4 || l.min[1] + oy > player.y + 1.7) return;
+        var qx = Math.max(l.min[0] + ox, Math.min(player.x, l.max[0] + ox)), qz = Math.max(l.min[2] + oz, Math.min(player.z, l.max[2] + oz));
+        var dx = player.x - qx, dz = player.z - qz, d = Math.hypot(dx, dz);
+        if (d > 1e-5 && d < RADIUS) { player.x += dx / d * (RADIUS - d); player.z += dz / d * (RADIUS - d); }
+      });
+    });
+  }
+}
+function groundAt(x, z, from) {
+  var best = -1e9;
+  near(x, z, function (t) {
+    if (t[9] > x || t[10] < x || t[13] > z || t[14] < z || t[11] > from || t[12] <= best) return;
+    var d = (t[5] - t[8]) * (t[0] - t[6]) + (t[6] - t[3]) * (t[2] - t[8]);
+    if (Math.abs(d) < 1e-9) return;
+    var a = ((t[5] - t[8]) * (x - t[6]) + (t[6] - t[3]) * (z - t[8])) / d;
+    var b = ((t[8] - t[2]) * (x - t[6]) + (t[0] - t[6]) * (z - t[8])) / d, c = 1 - a - b;
+    if (a < -1e-4 || b < -1e-4 || c < -1e-4) return;
+    var y = a * t[1] + b * t[4] + c * t[7];
+    if (y <= from && y > best) best = y;
+  });
+  return best;
+}
+
+// ---- doors, elevator, rooms
+function inside(s, x, y, z, shrink) {
+  return x >= s.min[0] + shrink && x <= s.max[0] - shrink && z >= s.min[2] + shrink && z <= s.max[2] - shrink
+      && y >= s.min[1] - 0.6 && y < Math.min(s.max[1], s.type === "elevator" ? s.min[1] + 3 : s.max[1]);
+}
+function roomAt() {
+  var best = null, size = 1e12;
+  ship.spaces.forEach(function (s) {
+    if (!inside(s, player.x, player.y + 0.2, player.z, 0)) return;
+    var a = (s.max[0] - s.min[0]) * (s.max[2] - s.min[2]);
+    if (a < size) { size = a; best = s; }
+  });
+  return best;
+}
+function carUnderfoot() {
+  return ship.spaces.filter(function (s) { return s.id === "elevator" && inside(s, player.x, player.y + 0.2, player.z, 0.35); })[0];
+}
+function moveDoors(dt) {
+  doors.forEach(function (d) {
+    var along = d.alongX ? Math.abs(player.x - d.centre[0]) : Math.abs(player.z - d.centre[2]);
+    var across = d.alongX ? Math.abs(player.z - d.centre[2]) : Math.abs(player.x - d.centre[0]);
+    var open = along < d.width / 2 + 0.5 && across < (d.width > 10 ? 6 : 2)
+             && player.y > d.centre[1] - 1 && player.y < d.centre[1] + 3
+             && !(ride && (d.a === "elevator" || d.b === "elevator"));
+    var step = dt / (d.width > 10 ? 2 : 0.45);
+    d.t = Math.max(0, Math.min(1, d.t + (open ? step : -step)));
+  });
+}
+function startRide() {
+  var car = carUnderfoot();
+  if (!car || ride) return;
+  var to = ship.spaces.filter(function (s) { return s.id === "elevator" && s.deck !== car.deck; })[0];
+  if (to) ride = { from: car, to: to, t: 0 };
+}
+
+// ---- movement
+function respawn() { player.x = spawn[0]; player.y = spawn[1]; player.z = spawn[2]; player.yaw = Math.PI; player.pitch = 0; player.vy = 0; ride = null; }
+function update(dt) {
+  var turn = 1.9 * dt;
+  if (keys.ArrowLeft) player.yaw += turn;
+  if (keys.ArrowRight) player.yaw -= turn;
+  if (keys.ArrowUp) player.pitch = Math.min(1.45, player.pitch + turn);
+  if (keys.ArrowDown) player.pitch = Math.max(-1.45, player.pitch - turn);
+  var f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), r = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  var len = Math.hypot(f, r), speed = (keys.ShiftLeft || keys.ShiftRight) ? RUN : WALK;
+  var sin = Math.sin(player.yaw), cos = Math.cos(player.yaw);
+  var vx = len ? (-sin * f + cos * r) / len * speed : 0, vz = len ? (-cos * f - sin * r) / len * speed : 0;
+  var steps = Math.max(1, Math.ceil(speed * dt / 0.12));
+  for (var i = 0; i < steps; i++) {
+    player.x += vx * dt / steps; player.z += vz * dt / steps;
+    pushOut();
+  }
+  var g = groundAt(player.x, player.z, player.y + 0.45);
+  player.vy -= 18 * dt;
+  var ny = player.y + player.vy * dt;
+  if (ny <= g || (player.vy > -1 && player.y - g < 0.45)) { player.y = g; player.vy = 0; } else player.y = ny;
+  if (player.y < -15) respawn();
+  moveDoors(dt);
+  if (ride) {
+    ride.t += dt;
+    if (ride.t >= RIDE_SECONDS) {
+      player.x += ride.to.min[0] - ride.from.min[0]; player.z += ride.to.min[2] - ride.from.min[2];
+      player.y += ride.to.min[1] - ride.from.min[1]; ride = null;
+    }
+  }
+}
+
+// ---- drawing
+function viewProj() {
+  var w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  var near_ = 0.1, far = 700, f = 1 / Math.tan(70 * Math.PI / 360), a = w / h;
+  var sy = Math.sin(player.yaw), cy = Math.cos(player.yaw), sp = Math.sin(player.pitch), cp = Math.cos(player.pitch);
+  var rx = cy, ry = 0, rz = -sy;                               // right
+  var ux = sy * sp, uy = cp, uz = cy * sp;                     // up
+  var bx = sy * cp, by = -sp, bz = cy * cp;                    // back
+  var ex = player.x, ey = player.y + EYE, ez = player.z;
+  var tr = -(rx * ex + ry * ey + rz * ez), tu = -(ux * ex + uy * ey + uz * ez), tb = -(bx * ex + by * ey + bz * ez);
+  var A = (far + near_) / (near_ - far), B = 2 * far * near_ / (near_ - far);
+  return new Float32Array([
+    f / a * rx, f * ux, A * bx, -bx,
+    f / a * ry, f * uy, A * by, -by,
+    f / a * rz, f * uz, A * bz, -bz,
+    f / a * tr, f * tu, A * tb + B, -tb]);
+}
+function draw(m) {
+  gl.uniform1i(U.mode, m.mode); gl.uniform3fv(U.col, m.col);
+  if (m.tex) gl.bindTexture(gl.TEXTURE_2D, texture(m.tex));
+  gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);
+}
+function render() {
+  var vp = viewProj();
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0.02, 0.035, 0.05, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  gl.uniformMatrix4fv(U.vp, false, vp); gl.uniform3f(U.eye, player.x, player.y + EYE, player.z); gl.uniform1i(U.tx, 0);
+  gl.uniform3f(U.off, 0, 0, 0);
+  draws.forEach(draw);
+  doors.forEach(function (d) {
+    if (d.t >= 1) return;                                      // a fully open leaf is hidden in its wall pocket
+    d.leaves.forEach(function (l) {
+      gl.uniform3f(U.off, l.slide[0] * d.t, l.slide[1] * d.t, l.slide[2] * d.t);
+      l.meshes.forEach(draw);
+    });
+  });
+}
+
+var roomEl = document.getElementById("room"), deckEl = document.getElementById("deck"), promptEl = document.getElementById("prompt"),
+    ptext = document.getElementById("ptext"), bar = document.getElementById("bar");
+var DECKS = { work: "Middle sector · work floor", res: "Residential deck" };
+function hud() {
+  var s = roomAt();
+  if (s) { roomEl.textContent = s.name; deckEl.textContent = DECKS[s.deck] || s.deck; }
+  var car = carUnderfoot();
+  promptEl.hidden = !(ride || car); bar.hidden = !ride;
+  if (ride) {
+    ptext.textContent = "Riding to the " + (ride.to.deck === "res" ? "residential deck" : "work floor") + " · " + Math.ceil(RIDE_SECONDS - ride.t) + " s";
+    bar.firstChild.style.width = 100 * ride.t / RIDE_SECONDS + "%";
+  } else if (car) ptext.textContent = "E · ride to the " + (car.deck === "work" ? "residential deck" : "work floor") + " (1 minute)";
+}
+// ---- the map (M): one deck at a time, bow to the right, starboard down, with an arrow for the player
+var mapEl = document.getElementById("map"), mapDeck = "work";
+var HALLS = /hall|maint|passage|corridor/i;
+function myDeck() { return player.y > ship.floors.res - 1.5 ? "res" : "work"; }
+function openMap(on) {
+  mapEl.hidden = !on;
+  if (on) { mapDeck = myDeck(); drawMap(); }
+}
+function label(g, text, x, y, w, h) {
+  // fit the name in the room: wrapped, turned on its side for a tall one, smaller if it has to be
+  var turn = h > w * 1.3, W = turn ? h : w, H = turn ? w : h;
+  for (var size = 14; size >= 8; size--) {
+    g.font = size + "px Consolas, monospace";
+    var lines = [""], words = text.split(" ");
+    words.forEach(function (word) {
+      var i = lines.length - 1, joined = lines[i] ? lines[i] + " " + word : word;
+      if (!lines[i] || g.measureText(joined).width <= W - 4) lines[i] = joined; else lines.push(word);
+    });
+    if (lines.every(function (l) { return g.measureText(l).width <= W - 3; }) && lines.length * (size + 1) <= H - 2) {
+      g.save(); g.translate(x + w / 2, y + h / 2); if (turn) g.rotate(-Math.PI / 2);
+      lines.forEach(function (l, i) { g.fillText(l, 0, (i - (lines.length - 1) / 2) * (size + 1)); });
+      g.restore(); return;
+    }
+  }
+}
+function drawMap() {
+  var W = window.innerWidth, H = window.innerHeight, dpr = window.devicePixelRatio || 1;
+  mapEl.width = W * dpr; mapEl.height = H * dpr;
+  var g = mapEl.getContext("2d"); g.scale(dpr, dpr);
+  var list = ship.spaces.filter(function (s) { return s.deck === mapDeck; });
+  var x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+  list.forEach(function (s) { x0 = Math.min(x0, s.min[0]); x1 = Math.max(x1, s.max[0]); z0 = Math.min(z0, s.min[2]); z1 = Math.max(z1, s.max[2]); });
+  var k = Math.min((W - 80) / (z1 - z0), (H - 190) / (x1 - x0));
+  var ox = (W - (z1 - z0) * k) / 2, oy = (H - (x1 - x0) * k) / 2 + 10;
+  function sx(z) { return ox + (z1 - z) * k; }
+  function sy(x) { return oy + (x - x0) * k; }
+  var here = mapDeck === myDeck() ? roomAt() : null;
+  g.textAlign = "center"; g.textBaseline = "middle"; g.lineWidth = 1;
+  // big spaces first, so anything inside or over them stays visible
+  list.slice().sort(function (a, b) { return (b.max[0] - b.min[0]) * (b.max[2] - b.min[2]) - (a.max[0] - a.min[0]) * (a.max[2] - a.min[2]); }).forEach(function (s) {
+    var x = sx(s.max[2]), y = sy(s.min[0]), w = (s.max[2] - s.min[2]) * k, h = (s.max[0] - s.min[0]) * k;
+    var hall = HALLS.test(s.type) || /^(h_|hall|maint|m_|p_|core\d|brig_pass)/.test(s.id);
+    g.fillStyle = s === here ? "#14566a" : s.id === "elevator" ? "#0f6f80" : hall ? "#132b39" : "#1c4256";
+    g.fillRect(x, y, w, h);
+    g.strokeStyle = s === here ? "#3fd8f0" : "#4d7f93"; g.strokeRect(x + .5, y + .5, w - 1, h - 1);
+    if (!hall || s.id === "mainhall") { g.fillStyle = "#cfe9f2"; label(g, s.name, x, y, w, h); }
+  });
+  if (mapDeck === myDeck()) {
+    g.save(); g.translate(sx(player.z), sy(player.x));
+    // heading: yaw 0 faces the bow, which is to the right here
+    g.rotate(-player.yaw);
+    g.fillStyle = "#ff4d4d"; g.strokeStyle = "#fff";
+    g.beginPath(); g.moveTo(11, 0); g.lineTo(-8, 7); g.lineTo(-4, 0); g.lineTo(-8, -7); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+  }
+  g.fillStyle = "#cfe9f2"; g.font = "600 22px Segoe UI, sans-serif"; g.fillText(DECKS[mapDeck], W / 2, 42);
+  g.fillStyle = "#7fa3b2"; g.font = "11px Consolas, monospace";
+  g.fillText("TAB  OTHER DECK    \u00b7    M  CLOSE", W / 2, H - 34);
+  g.fillText("BOW \u2192", W - 70, H - 34); g.fillText("\u2190 STERN", 70, H - 34);
+}
+
+var last = 0;
+function frame(now) {
+  var dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
+  update(dt); render(); hud();
+  if (!mapEl.hidden) drawMap();
+  requestAnimationFrame(frame);
+}
+
+// ---- input
+var locked = false;
+document.getElementById("home").addEventListener("click", function (e) { e.stopPropagation(); });   // leave, don't start walking
+startBox.addEventListener("click", function () {
+  if (!ship || !spawn) return;
+  startBox.hidden = true;
+  var p = canvas.requestPointerLock && canvas.requestPointerLock();
+  if (p && p.catch) p.catch(function () {});
+});
+canvas.addEventListener("click", function () { if (!locked && canvas.requestPointerLock) { var p = canvas.requestPointerLock(); if (p && p.catch) p.catch(function () {}); } });
+document.addEventListener("pointerlockchange", function () {
+  locked = document.pointerLockElement === canvas;
+  if (!locked) { startBox.hidden = false; keys = {}; openMap(false); }
+});
+document.addEventListener("mousemove", function (e) {
+  if (!locked) return;
+  player.yaw -= e.movementX * 0.0022;
+  player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch - e.movementY * 0.0022));
+});
+document.addEventListener("keydown", function (e) {
+  if (/^Arrow|^Key[WASD]$|^Shift/.test(e.code)) { keys[e.code] = true; e.preventDefault(); }
+  if (e.code === "KeyE") startRide();
+  if (ship && spawn && startBox.hidden && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.code === "KeyM" && !e.repeat) openMap(mapEl.hidden);
+    if (!mapEl.hidden && e.code === "Tab") { e.preventDefault(); mapDeck = mapDeck === "work" ? "res" : "work"; drawMap(); }
+    if (e.code === "Escape") openMap(false);
+  }
+  if (e.code === "KeyR" && spawn && !e.ctrlKey && !e.metaKey) respawn();
+});
+document.addEventListener("keyup", function (e) { keys[e.code] = false; });
+window.addEventListener("blur", function () { keys = {}; });
+
+// ---- load
+function need(r) { if (!r.ok) throw new Error(r.url + " - HTTP " + r.status); return r; }
+Promise.all([
+  fetch("ship.json").then(need).then(function (r) { return r.json(); }),
+  fetch("ship.bin").then(need).then(function (r) { return r.arrayBuffer(); })
+]).then(function (got) {
+  ship = got[0]; blob = got[1];
+  ship.batches.forEach(function (b) {
+    var m = fromBatch(b);
+    draws.push(mesh(m.verts, m.index, m.uvs, m.mat));
+    if (m.mat !== "logo") addSolid(m.verts, m.index);
+  });
+  // the shaft is open between the decks in the model: give the upper car a floor
+  ship.spaces.filter(function (s) { return s.id === "elevator" && s.deck !== "work"; }).forEach(function (s) {
+    var a = s.min, b = s.max, y = a[1];
+    var v = new Float32Array([a[0], y, a[2], b[0], y, a[2], b[0], y, b[2], a[0], y, b[2]]), i = new Uint32Array([0, 1, 2, 0, 2, 3]);
+    draws.push(mesh(v, i, null, ship.materials.steel_floor ? "steel_floor" : "dark")); addSolid(v, i);
+  });
+  doors = ship.doors.map(function (d) {
+    var sx = 0, sz = 0;
+    var leaves = d.leaves.map(function (l) {
+      sx += Math.abs(l.slide[0]); sz += Math.abs(l.slide[2]);
+      var min = [1e9, 1e9, 1e9], max = [-1e9, -1e9, -1e9];
+      var meshes = l.batches.map(function (b) {
+        var m = fromBatch(b);
+        for (var i = 0; i < m.verts.length; i++) { var k = i % 3; min[k] = Math.min(min[k], m.verts[i]); max[k] = Math.max(max[k], m.verts[i]); }
+        return mesh(m.verts, m.index, null, m.mat);
+      });
+      return { slide: l.slide, min: min, max: max, meshes: meshes };
+    });
+    return { a: d.a, b: d.b, centre: d.centre, width: d.width, alongX: sx >= sz, leaves: leaves, t: 0 };
+  });
+  // start in the hangar's centre aisle, just inside the big door, looking aft
+  var hangar = ship.spaces.filter(function (s) { return s.id === "hangar"; })[0];
+  spawn = [0, ship.floors.work + 0.05, hangar.min[2] + 10];
+  respawn();
+  loadLine.textContent = "Click to walk.";
+  // for testing: the player, and a way to step the world without the screen
+  window.walk = { map: openMap, mapDeck: function (d) { mapDeck = d; drawMap(); }, player: player, keys: keys, doors: doors, ship: ship, update: update, render: render, hud: hud, ride: startRide,
+                  key: function (k, on) { keys[k] = on; }, riding: function () { return ride; } };
+  requestAnimationFrame(frame);
+}).catch(function (e) { loadLine.textContent = "The ship did not load: " + e.message; });
+})();
+</script>
+</body>
+</html>
